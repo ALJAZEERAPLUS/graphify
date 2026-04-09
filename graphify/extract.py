@@ -139,15 +139,25 @@ def _import_python(node, source: bytes, file_nid: str, stem: str, edges: list, s
             })
 
 
-def _import_js(node, source: bytes, file_nid: str, stem: str, edges: list, str_path: str) -> None:
+def _import_js(node, source: bytes, file_nid: str, stem: str, edges: list, str_path: str,
+               alias_map: dict | None = None) -> None:
     for child in node.children:
         if child.type == "string":
             raw = _read_text(child, source).strip("'\"` ")
             if not raw:
                 break
-            if raw.startswith("."):
-                # Relative import - resolve to full path so IDs match file node IDs
-                resolved = Path(str_path).parent / raw
+            aliased_path: str | None = None
+            if alias_map and not raw.startswith("."):
+                from .detect import resolve_ts_alias
+                maybe = resolve_ts_alias(raw, alias_map)
+                if maybe != raw:
+                    aliased_path = maybe
+            if raw.startswith(".") or aliased_path is not None:
+                # Relative or alias-resolved import - map to full path so IDs match file node IDs
+                if aliased_path is not None:
+                    resolved = Path(aliased_path)
+                else:
+                    resolved = Path(str_path).parent / raw
                 # TypeScript ESM: imports written as .js but actual file is .ts/.tsx
                 if resolved.suffix == ".js":
                     resolved = resolved.with_suffix(".ts")
@@ -1355,7 +1365,20 @@ def extract_python(path: Path) -> dict:
 
 def extract_js(path: Path) -> dict:
     """Extract classes, functions, arrow functions, and imports from a .js/.ts/.tsx file."""
-    config = _TS_CONFIG if path.suffix in (".ts", ".tsx") else _JS_CONFIG
+    from .detect import load_tsconfig_paths
+    import dataclasses
+
+    base_config = _TS_CONFIG if path.suffix in (".ts", ".tsx") else _JS_CONFIG
+    alias_map = load_tsconfig_paths(path.parent)
+
+    if alias_map:
+        def _import_js_with_aliases(node, source, file_nid, stem, edges, str_path):
+            _import_js(node, source, file_nid, stem, edges, str_path, alias_map=alias_map)
+
+        config = dataclasses.replace(base_config, import_handler=_import_js_with_aliases)
+    else:
+        config = base_config
+
     return _extract_generic(path, config)
 
 
