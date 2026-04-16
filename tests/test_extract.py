@@ -218,9 +218,11 @@ def test_extract_js_resolves_aliases():
     import_targets = {
         e["target"] for e in result["edges"] if e["relation"] == "imports_from"
     }
-    # @/components/Button → Button, @/hooks/useAuth → useAuth, @components/Sidebar → Sidebar
+    # Aliases resolve to full path-based IDs so edge targets match real file node IDs.
     lowered = {t.lower() for t in import_targets}
-    assert "button" in lowered, f"Expected 'button' in targets, got: {import_targets}"
+    assert any(t.endswith("_button") or t == "button" for t in lowered), (
+        f"Expected a 'button'-resolved target, got: {import_targets}"
+    )
     # Aliases should NOT appear raw as targets
     assert not any("@" in t for t in import_targets), (
         f"Raw alias found in targets: {import_targets}"

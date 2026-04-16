@@ -28,6 +28,7 @@ class LanguageConfig:
     class_types: frozenset = frozenset()
     function_types: frozenset = frozenset()
     import_types: frozenset = frozenset()
+    reexport_types: frozenset = frozenset()     # e.g. {"export_statement"} for JS/TS barrel re-exports
     call_types: frozenset = frozenset()
     static_prop_types: frozenset = frozenset()
     helper_fn_names: frozenset = frozenset()
@@ -163,6 +164,20 @@ def _import_js(node, source: bytes, file_nid: str, stem: str, edges: list, str_p
                     resolved = resolved.with_suffix(".ts")
                 elif resolved.suffix == ".jsx":
                     resolved = resolved.with_suffix(".tsx")
+                # Extensionless import: ./Foo → ./Foo.ts (or .tsx/.js/.jsx)
+                # Barrel import: ./components → ./components/index.ts (or .tsx/.js/.jsx)
+                if not resolved.suffix:
+                    for ext in (".ts", ".tsx", ".js", ".jsx"):
+                        candidate = resolved.with_suffix(ext)
+                        if candidate.exists():
+                            resolved = candidate
+                            break
+                    else:
+                        for ext in (".ts", ".tsx", ".js", ".jsx"):
+                            candidate = resolved / ("index" + ext)
+                            if candidate.exists():
+                                resolved = candidate
+                                break
                 tgt_nid = _make_id(str(resolved))
             else:
                 # Bare/scoped import (node_modules) - use last segment; dropped as external
@@ -448,6 +463,7 @@ _JS_CONFIG = LanguageConfig(
     class_types=frozenset({"class_declaration"}),
     function_types=frozenset({"function_declaration", "method_definition"}),
     import_types=frozenset({"import_statement"}),
+    reexport_types=frozenset({"export_statement"}),
     call_types=frozenset({"call_expression"}),
     call_function_field="function",
     call_accessor_node_types=frozenset({"member_expression"}),
@@ -462,6 +478,7 @@ _TS_CONFIG = LanguageConfig(
     class_types=frozenset({"class_declaration"}),
     function_types=frozenset({"function_declaration", "method_definition"}),
     import_types=frozenset({"import_statement"}),
+    reexport_types=frozenset({"export_statement"}),
     call_types=frozenset({"call_expression"}),
     call_function_field="function",
     call_accessor_node_types=frozenset({"member_expression"}),
@@ -727,6 +744,14 @@ def _extract_generic(path: Path, config: LanguageConfig) -> dict:
             if config.import_handler:
                 config.import_handler(node, source, file_nid, stem, edges, str_path)
             return
+
+        # Re-export types (barrel files): export * from '...' / export { X } from '...'
+        if config.reexport_types and t in config.reexport_types:
+            has_from = any(c.type == "from" for c in node.children)
+            if has_from and config.import_handler:
+                config.import_handler(node, source, file_nid, stem, edges, str_path)
+                return
+            # Regular exports (no 'from') fall through to walk children normally
 
         # Class types
         if t in config.class_types:
