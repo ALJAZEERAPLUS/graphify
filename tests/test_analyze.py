@@ -35,6 +35,49 @@ def test_god_nodes_have_required_keys():
     assert "degree" in result[0]
 
 
+def test_god_nodes_excludes_test_factories():
+    """Test/mock files routinely host the most-imported symbols (mock factories,
+    fixtures). They should not crowd out real architectural hubs in the
+    `core abstractions` listing."""
+    G = nx.Graph()
+    # Real hub: imported 5 times from src/ files.
+    G.add_node("hub", label="useTheme()", source_file="src/hooks/UseTheme.ts")
+    for i in range(5):
+        G.add_node(f"caller{i}", label=f"Caller{i}", source_file=f"src/c{i}.ts")
+        G.add_edge(f"caller{i}", "hub")
+    # Test factory: imported 20 times but only from tests.
+    G.add_node("mock", label="createMockProvider()",
+               source_file="__tests__/factories/mockProvider.ts")
+    for i in range(20):
+        G.add_node(f"test{i}", label=f"Test{i}",
+                   source_file=f"__tests__/unit/t{i}.test.ts")
+        G.add_edge(f"test{i}", "mock")
+
+    top = god_nodes(G, top_n=5)
+    labels = [n["label"] for n in top]
+    assert "useTheme()" in labels
+    assert "createMockProvider()" not in labels
+
+
+def test_god_nodes_excludes_dot_test_and_dot_spec_filenames():
+    G = nx.Graph()
+    # File-suffix variants the source_file lives at the project root.
+    G.add_node("a", label="helper()", source_file="src/x/helper.test.ts")
+    G.add_node("b", label="other()", source_file="src/x/other.spec.tsx")
+    G.add_node("c", label="real()", source_file="src/x/real.ts")
+    for i in range(8):
+        G.add_node(f"x{i}", label=f"X{i}", source_file=f"src/x{i}.ts")
+        G.add_edge(f"x{i}", "a")
+        G.add_edge(f"x{i}", "b")
+    G.add_edge("real" + "_only", "real") if False else None  # keep `real` reachable
+    G.add_node("z", source_file="src/z.ts", label="Z")
+    G.add_edge("z", "c")
+
+    labels = [n["label"] for n in god_nodes(G, top_n=5)]
+    assert "helper()" not in labels
+    assert "other()" not in labels
+
+
 def test_surprising_connections_cross_source_multi_file():
     """Multi-file graph: should find cross-file edges between real entities."""
     G = make_graph()

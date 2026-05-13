@@ -1300,7 +1300,8 @@ def main() -> None:
         G = build_from_json(_raw)
         print(f"Graph: {G.number_of_nodes()} nodes, {G.number_of_edges()} edges")
         print("Re-clustering...")
-        communities = cluster(G)
+        from graphify.watch import _min_community_size_from_env
+        communities = cluster(G, min_community_size=_min_community_size_from_env())
         cohesion = score_all(G, communities)
         gods = god_nodes(G)
         surprises = surprising_connections(G, communities)

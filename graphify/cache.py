@@ -6,6 +6,11 @@ import json
 import os
 from pathlib import Path
 
+# Bump when extractor output schema changes (edge target IDs, node fields, etc.)
+# so stale per-file caches don't survive a graphify upgrade. The value is mixed
+# into file_hash, so a bump silently invalidates every existing cache entry.
+_CACHE_SCHEMA_VERSION = b"v2"
+
 
 def _body_content(content: bytes) -> bytes:
     """Strip YAML frontmatter from Markdown content, returning only the body."""
@@ -31,6 +36,8 @@ def file_hash(path: Path, root: Path = Path(".")) -> str:
     raw = p.read_bytes()
     content = _body_content(raw) if p.suffix.lower() == ".md" else raw
     h = hashlib.sha256()
+    h.update(_CACHE_SCHEMA_VERSION)
+    h.update(b"\x00")
     h.update(content)
     h.update(b"\x00")
     try:

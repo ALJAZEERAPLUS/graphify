@@ -54,9 +54,14 @@ def _partition(G: nx.Graph) -> dict[str, int]:
 
 _MAX_COMMUNITY_FRACTION = 0.25   # communities larger than 25% of graph get split
 _MIN_SPLIT_SIZE = 10             # only split if community has at least this many nodes
+_DEFAULT_MIN_COMMUNITY_SIZE = 1  # no collapsing by default — preserves prior behavior
 
 
-def cluster(G: nx.Graph) -> dict[int, list[str]]:
+def cluster(
+    G: nx.Graph,
+    *,
+    min_community_size: int = _DEFAULT_MIN_COMMUNITY_SIZE,
+) -> dict[int, list[str]]:
     """Run Leiden community detection. Returns {community_id: [node_ids]}.
 
     Community IDs are stable across runs: 0 = largest community after splitting.
@@ -65,6 +70,12 @@ def cluster(G: nx.Graph) -> dict[int, list[str]]:
 
     Accepts directed or undirected graphs. DiGraphs are converted to undirected
     internally since Louvain/Leiden require undirected input.
+
+    ``min_community_size`` collapses any community below the threshold into
+    the neighboring community with the strongest edge weight (or merges
+    leftovers into a single bucket if a small community has no cross-community
+    edges). Default = 1 keeps every community intact so existing callers see
+    no behavior change.
     """
     if G.number_of_nodes() == 0:
         return {}
@@ -99,9 +110,67 @@ def cluster(G: nx.Graph) -> dict[int, list[str]]:
         else:
             final_communities.append(nodes)
 
+    if min_community_size > 1:
+        final_communities = _collapse_small_communities(G, final_communities, min_community_size)
+
     # Re-index by size descending for deterministic ordering
     final_communities.sort(key=len, reverse=True)
     return {i: sorted(nodes) for i, nodes in enumerate(final_communities)}
+
+
+def _collapse_small_communities(
+    G: nx.Graph,
+    communities: list[list[str]],
+    min_size: int,
+) -> list[list[str]]:
+    """Merge communities below ``min_size`` into their most-connected neighbor.
+
+    Small communities (often singletons or pairs from sparsely-connected files)
+    swamp the navigation surface — 600 singletons make a ``Community Hubs``
+    listing unusable. Each below-threshold community is absorbed into the
+    community its members share the most edges with; small communities with
+    no outside edges land in a shared ``orphans`` bucket so they don't get
+    lost.
+    """
+    node_to_idx: dict[str, int] = {}
+    for idx, nodes in enumerate(communities):
+        for n in nodes:
+            node_to_idx[n] = idx
+
+    survivors = {i for i, c in enumerate(communities) if len(c) >= min_size}
+    if not survivors:
+        # Degenerate: nothing is large enough to absorb into. Bail out so we
+        # don't merge the whole graph into one bucket.
+        return communities
+
+    orphan_idx = -1  # lazy-init: only allocate the bucket if needed
+
+    for idx in range(len(communities)):
+        if idx in survivors:
+            continue
+        members = communities[idx]
+        neighbor_weights: dict[int, float] = {}
+        for n in members:
+            for nbr in G.neighbors(n):
+                tgt = node_to_idx.get(nbr)
+                if tgt is None or tgt == idx or tgt not in survivors:
+                    continue
+                w = G.get_edge_data(n, nbr, default={}).get("weight", 1.0)
+                neighbor_weights[tgt] = neighbor_weights.get(tgt, 0.0) + w
+        if neighbor_weights:
+            best = max(neighbor_weights.items(), key=lambda kv: kv[1])[0]
+            communities[best].extend(members)
+        else:
+            if orphan_idx == -1:
+                communities.append([])
+                orphan_idx = len(communities) - 1
+                survivors.add(orphan_idx)
+            communities[orphan_idx].extend(members)
+        communities[idx] = []
+        for n in members:
+            node_to_idx[n] = (best if neighbor_weights else orphan_idx)
+
+    return [c for c in communities if c]
 
 
 def _split_community(G: nx.Graph, nodes: list[str]) -> list[list[str]]:

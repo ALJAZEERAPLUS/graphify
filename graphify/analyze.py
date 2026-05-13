@@ -36,17 +36,48 @@ def _is_file_node(G: nx.Graph, node_id: str) -> bool:
     return False
 
 
+# Path/file conventions that *unambiguously* mark a node as test/mock infra.
+# Intentionally conservative: omit ``/tests/`` and ``/spec/`` because they
+# match graphify's own fixture corpus and Ruby/Rails projects where those
+# dirs hold production-coupled code. The strict markers below all have
+# explicit test semantics and don't fire on production code by accident.
+_TEST_PATH_SEGMENTS = ("__tests__/", "__mocks__/")
+_TEST_FILE_SUFFIXES = (".test.", ".spec.", "-test.", "-spec.")
+
+
+def _is_test_node(G: nx.Graph, node_id: str) -> bool:
+    """Heuristic: True for nodes that live in test/mock source files.
+
+    Test factories (e.g. ``createMockContextProvider``) routinely accumulate
+    high degree because they are imported from every test file. Without this
+    filter they crowd out real architectural hubs in the ``core abstractions``
+    listing.
+    """
+    src = (G.nodes[node_id].get("source_file") or "").replace("\\", "/")
+    if not src:
+        return False
+    s = src.lower()
+    if any(seg in s for seg in _TEST_PATH_SEGMENTS):
+        return True
+    name = s.rsplit("/", 1)[-1]
+    return any(suffix in name for suffix in _TEST_FILE_SUFFIXES)
+
+
 def god_nodes(G: nx.Graph, top_n: int = 10) -> list[dict]:
     """Return the top_n most-connected real entities - the core abstractions.
 
     File-level hub nodes are excluded: they accumulate import/contains edges
     mechanically and don't represent meaningful architectural abstractions.
+    Test/mock nodes are excluded for the same reason — fixture factories get
+    cited by every test file but are not part of the production architecture.
     """
     degree = dict(G.degree())
     sorted_nodes = sorted(degree.items(), key=lambda x: x[1], reverse=True)
     result = []
     for node_id, deg in sorted_nodes:
         if _is_file_node(G, node_id) or _is_concept_node(G, node_id):
+            continue
+        if _is_test_node(G, node_id):
             continue
         result.append({
             "id": node_id,

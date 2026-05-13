@@ -1,12 +1,28 @@
 # monitor a folder and auto-trigger --update when files change
 from __future__ import annotations
 import json
+import os
 import sys
 import time
 from pathlib import Path
 
 
 from graphify.detect import CODE_EXTENSIONS, DOC_EXTENSIONS, PAPER_EXTENSIONS, IMAGE_EXTENSIONS
+
+
+def _min_community_size_from_env() -> int:
+    """Read the ``GRAPHIFY_MIN_COMMUNITY_SIZE`` env var (default 1, no-op).
+
+    Exposed as an env var rather than a CLI flag for now so callers like
+    code-brain can opt in without graphify needing a public surface change.
+    """
+    raw = os.environ.get("GRAPHIFY_MIN_COMMUNITY_SIZE", "").strip()
+    if not raw:
+        return 1
+    try:
+        return max(1, int(raw))
+    except ValueError:
+        return 1
 
 _WATCHED_EXTENSIONS = CODE_EXTENSIONS | DOC_EXTENSIONS | PAPER_EXTENSIONS | IMAGE_EXTENSIONS
 _CODE_EXTENSIONS = CODE_EXTENSIONS
@@ -64,7 +80,7 @@ def _rebuild_code(watch_path: Path, *, follow_symlinks: bool = False) -> bool:
         }
 
         G = build_from_json(result)
-        communities = cluster(G)
+        communities = cluster(G, min_community_size=_min_community_size_from_env())
         cohesion = score_all(G, communities)
         gods = god_nodes(G)
         surprises = surprising_connections(G, communities)

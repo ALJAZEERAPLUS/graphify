@@ -178,6 +178,16 @@ def _import_js(node, source: bytes, file_nid: str, stem: str, edges: list, str_p
                             if candidate.exists():
                                 resolved = candidate
                                 break
+                # alias_map prefixes are absolute (Path.resolve()), so aliased
+                # imports produce absolute resolved paths. But file_nid for the
+                # importee was built from the path graphify was invoked with —
+                # typically relative to cwd. Re-anchor to keep _make_id() in sync,
+                # otherwise the merge step drops the edge (target not in node_set).
+                if resolved.is_absolute() and not Path(str_path).is_absolute():
+                    try:
+                        resolved = resolved.relative_to(Path.cwd())
+                    except ValueError:
+                        pass  # outside cwd — leave absolute (treated as external)
                 tgt_nid = _make_id(str(resolved))
             else:
                 # Bare/scoped import (node_modules) - use last segment; dropped as external
@@ -1490,6 +1500,68 @@ def extract_blade(path: Path) -> dict:
         edges.append({"source": file_nid, "target": tgt_nid, "relation": "binds_method",
                       "confidence": "EXTRACTED", "confidence_score": 1.0,
                       "source_file": str(path), "source_location": None, "weight": 1.0})
+
+    return {"nodes": nodes, "edges": edges}
+
+
+def extract_graphql(path: Path) -> dict:
+    """Minimal GraphQL/.gql extractor — emit one node per file plus any
+    top-level operation/definition names found via regex.
+
+    A full tree-sitter pass would be nicer but `.graphql` files were silently
+    dropped before this stub existed, leaving downstream cross-validation
+    blind to schema files. One file-node closes the malha; named operations
+    add a thin layer of structure so they show up in god-node candidates if
+    actually referenced from code.
+    """
+    try:
+        src = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return {"error": f"cannot read {path}"}
+
+    file_nid = _make_id(str(path))
+    nodes = [{
+        "id": file_nid,
+        "label": path.name,
+        "file_type": "code",
+        "source_file": str(path),
+        "source_location": "L1",
+    }]
+    edges: list[dict] = []
+    seen: set[str] = {file_nid}
+
+    # Named operations and type definitions:
+    #   query Foo { ... }, mutation Bar { ... }, subscription Baz { ... },
+    #   fragment Qux on Type { ... }, type X { ... }, interface Y, input Z,
+    #   enum E, union U, scalar S
+    pattern = re.compile(
+        r"^\s*(query|mutation|subscription|fragment|type|interface|input|enum|union|scalar)"
+        r"\s+([A-Za-z_][A-Za-z0-9_]*)",
+        re.MULTILINE,
+    )
+    for m in pattern.finditer(src):
+        kind, name = m.group(1), m.group(2)
+        nid = _make_id(path.stem, kind, name)
+        line = src.count("\n", 0, m.start()) + 1
+        if nid in seen:
+            continue
+        seen.add(nid)
+        nodes.append({
+            "id": nid,
+            "label": f"{kind} {name}",
+            "file_type": "code",
+            "source_file": str(path),
+            "source_location": f"L{line}",
+        })
+        edges.append({
+            "source": file_nid,
+            "target": nid,
+            "relation": "contains",
+            "confidence": "EXTRACTED",
+            "source_file": str(path),
+            "source_location": f"L{line}",
+            "weight": 1.0,
+        })
 
     return {"nodes": nodes, "edges": edges}
 
@@ -3142,6 +3214,8 @@ def extract(paths: list[Path], cache_root: Path | None = None) -> dict:
         ".vue": extract_js,
         ".svelte": extract_js,
         ".dart": extract_dart,
+        ".graphql": extract_graphql,
+        ".gql": extract_graphql,
         ".v": extract_verilog,
         ".sv": extract_verilog,
     }
